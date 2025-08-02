@@ -136,44 +136,15 @@ if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
     }
   });
 
+  // Disabled speech recognition wrapper to fix STT issues
   function interceptSpeechRecognition() {
-    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
-      return;
-    }
-
-    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-    const SpeechRecognitionWrapper = function(...args) {
-      const recognizer = new OriginalSpeechRecognition(...args);
-      const originalStart = recognizer.start.bind(recognizer);
-
-      recognizer.start = function() {
-        requestMediaPermissions({ audio: true }).then(granted => {
-          if (granted) {
-            originalStart();
-          } else {
-            const errorEvent = new SpeechRecognitionErrorEvent('error');
-            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
-            recognizer.dispatchEvent(errorEvent);
-          }
-        });
-      };
-
-      return recognizer;
-    };
-
-    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
-    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
-
-    if (window.SpeechRecognition) {
-      window.SpeechRecognition = SpeechRecognitionWrapper;
-    }
-    if (window.webkitSpeechRecognition) {
-      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
-    }
+    // Skip the wrapper to allow direct speech recognition
+    console.log('Speech recognition wrapper disabled for direct access');
+    return;
   }
 
-  interceptSpeechRecognition();
+  // Don't intercept speech recognition
+  // interceptSpeechRecognition();
 
   window.addEventListener('message', function(event) {
     if (event.data) {
@@ -531,7 +502,9 @@ if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
                 if (!firebaseConfig.apiKey) {
                     console.error("Firebase config is missing API key. Cannot initialize Firebase.");
                     // Provide user feedback without using alert()
-                    window.ukaseApp.addMessage('Firebase configuration error. Chat history saving will not work.', 'ai', true);
+                    if (window.ukaseApp && typeof window.ukaseApp.addMessage === 'function') {
+                        window.ukaseApp.addMessage('Firebase configuration error. Chat history saving will not work.', 'ai', true);
+                    }
                     return;
                 }
 
@@ -539,13 +512,21 @@ if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
                 window.db = getFirestore(window.firebaseApp);
                 window.auth = getAuth(window.firebaseApp);
 
-                // Authenticate user
-                // If an initial auth token is provided (e.g., from the Canvas environment), use it.
-                // Otherwise, sign in anonymously.
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(window.auth, __initial_auth_token);
-                } else {
+                // Authenticate user anonymously
+                try {
                     await signInAnonymously(window.auth);
+                    console.log('User signed in anonymously');
+                } catch (error) {
+                    console.error('Error signing in anonymously:', error);
+                    // Try to sign in again after a short delay
+                    setTimeout(async () => {
+                        try {
+                            await signInAnonymously(window.auth);
+                            console.log('User signed in anonymously on retry');
+                        } catch (retryError) {
+                            console.error('Failed to sign in on retry:', retryError);
+                        }
+                    }, 1000);
                 }
 
                 // Listen for authentication state changes
@@ -578,7 +559,9 @@ if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
 
             } catch (error) {
                 console.error("Error initializing Firebase or signing in:", error);
-                window.ukaseApp.addMessage('Failed to initialize Firebase. Chat history saving will not work.', 'ai', true);
+                if (window.ukaseApp && typeof window.ukaseApp.addMessage === 'function') {
+                    window.ukaseApp.addMessage('Failed to initialize Firebase. Chat history saving will not work.', 'ai', true);
+                }
             }
         });
     </script>
@@ -2786,15 +2769,45 @@ With UkaseAI, you’re never alone. From your first diary entry to your organiza
 
         // Initialize speech recognition if available in the browser
         function initSpeechRecognition() {
-            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            console.log('Initializing speech recognition...');
             
-            if (SpeechRecognition) {
+            // Try to get the original SpeechRecognition without the wrapper
+            let SpeechRecognition = null;
+            
+            // Check if we can access the original implementation
+            if (window.SpeechRecognition) {
+                SpeechRecognition = window.SpeechRecognition;
+                console.log('Using window.SpeechRecognition');
+            } else if (window.webkitSpeechRecognition) {
+                SpeechRecognition = window.webkitSpeechRecognition;
+                console.log('Using window.webkitSpeechRecognition');
+            } else {
+                console.error('No SpeechRecognition API available');
+                voiceButton.disabled = true;
+                voiceButton.title = "Speech recognition not supported in this browser";
+                addMessage('Speech recognition is not supported in your browser. Please use Chrome, Edge, or Safari.', 'ai', true);
+                return;
+            }
+            
+            try {
                 recognition = new SpeechRecognition();
+                console.log('SpeechRecognition instance created:', recognition);
+                
                 recognition.continuous = true; 
                 recognition.interimResults = true; 
                 recognition.lang = speechLanguageSelect.value || 'en-US'; 
                 
+                // Test microphone access immediately
+                navigator.mediaDevices.getUserMedia({ audio: true })
+                    .then(() => {
+                        console.log('Microphone access granted during initialization');
+                    })
+                    .catch((error) => {
+                        console.warn('Microphone access not available during initialization:', error);
+                    });
+                
                 recognition.onstart = () => {
+                    console.log('Speech recognition started');
                     isListening = true;
                     voiceButton.classList.add('listening');
                     voiceIndicator.classList.add('active');
@@ -2805,10 +2818,10 @@ With UkaseAI, you’re never alone. From your first diary entry to your organiza
                             recognition.stop();
                         }
                     }, 5000); 
-                    console.log('Speech recognition started (continuous).');
                 };
                 
                 recognition.onresult = (event) => {
+                    console.log('Speech recognition result:', event);
                     clearTimeout(voiceInputStopTimer);
                     voiceInputStopTimer = setTimeout(() => { 
                         if (isListening) {
@@ -2821,6 +2834,7 @@ With UkaseAI, you’re never alone. From your first diary entry to your organiza
                         .map(result => result.transcript)
                         .join('');
                     
+                    console.log('Transcript:', transcript);
                     userInput.value = transcript; 
                     
                     clearTimeout(autoSendTimer);
@@ -2832,11 +2846,11 @@ With UkaseAI, you’re never alone. From your first diary entry to your organiza
                 };
                 
                 recognition.onend = () => {
+                    console.log('Speech recognition ended');
                     clearTimeout(voiceInputStopTimer); 
                     isListening = false;
                     voiceButton.classList.remove('listening');
                     voiceIndicator.classList.remove('active');
-                    console.log('Speech recognition ended.');
 
                     if (autoVoiceEnabled && userInput.value.trim() !== '') {
                         if (!autoSendTimer) {
@@ -2846,18 +2860,32 @@ With UkaseAI, you’re never alone. From your first diary entry to your organiza
                 };
                 
                 recognition.onerror = (event) => {
+                    console.error('Speech recognition error:', event.error);
                     clearTimeout(voiceInputStopTimer);
                     clearTimeout(autoSendTimer);
-                    console.error('Speech recognition error:', event.error);
                     isListening = false;
                     voiceButton.classList.remove('listening');
                     voiceIndicator.classList.remove('active');
-                    addMessage('Voice input failed. Please try again or check your microphone permissions.', 'ai', true);
+                    
+                    // Provide more specific error messages
+                    let errorMessage = 'Voice input failed. Please try again.';
+                    if (event.error === 'not-allowed') {
+                        errorMessage = 'Microphone access denied. Please allow microphone permissions and try again.';
+                    } else if (event.error === 'no-speech') {
+                        errorMessage = 'No speech detected. Please speak clearly and try again.';
+                    } else if (event.error === 'audio-capture') {
+                        errorMessage = 'Audio capture failed. Please check your microphone and try again.';
+                    }
+                    
+                    addMessage(errorMessage, 'ai', true);
                 };
-            } else {
+                
+                console.log('Speech recognition initialized successfully.');
+            } catch (error) {
+                console.error('Error initializing speech recognition:', error);
                 voiceButton.disabled = true;
-                voiceButton.title = "Speech recognition not supported in this browser";
-                console.warn("Speech recognition API not supported in this browser.");
+                voiceButton.title = "Speech recognition failed to initialize";
+                addMessage('Speech recognition failed to initialize. Please refresh the page and try again.', 'ai', true);
             }
         }
 
@@ -4128,17 +4156,38 @@ With UkaseAI, you’re never alone. From your first diary entry to your organiza
         });
 
         voiceButton.addEventListener('click', () => {
+            console.log('Voice button clicked');
             clearTimeout(autoSendTimer);
             markUserInteraction(); 
             stopSpeech(); // Stop speech on voice input activation
 
             if (isListening) {
+                console.log('Stopping speech recognition');
                 recognition.stop(); 
             } else {
+                console.log('Starting speech recognition, recognition object:', recognition);
                 if (recognition) {
-                    recognition.start(); 
+                    // Request microphone permission first
+                    console.log('Requesting microphone permission...');
+                    navigator.mediaDevices.getUserMedia({ audio: true })
+                        .then(() => {
+                            console.log('Microphone permission granted, starting recognition...');
+                            // Permission granted, start recognition
+                            try {
+                                recognition.start();
+                                console.log('Speech recognition started successfully');
+                            } catch (error) {
+                                console.error('Error starting speech recognition:', error);
+                                addMessage('Failed to start voice recognition. Please try again.', 'ai', true);
+                            }
+                        })
+                        .catch((error) => {
+                            console.error('Microphone permission denied:', error);
+                            addMessage('Microphone access denied. Please allow microphone permissions in your browser settings and try again.', 'ai', true);
+                        });
                 } else {
-                    addMessage('Voice input is not supported in your browser.', 'ai', true); // System message, keeps prefix
+                    console.error('Recognition object is null');
+                    addMessage('Voice input is not supported in your browser. Please use Chrome, Edge, or Safari.', 'ai', true);
                 }
             }
         });
